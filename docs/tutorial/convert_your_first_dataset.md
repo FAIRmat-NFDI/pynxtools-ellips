@@ -25,7 +25,7 @@ examples/
 └── eln_data.yaml     # metadata the raw export doesn't carry, plus its own column layout
 ```
 
-Open `test-data.dat`: the first three lines are a title and acquisition-method header, then a flat table — one row per (angle of incidence, wavelength) pair, repeated in blocks for each of the three measured angles (50°, 60°, 70°). Open `eln_data.yaml` too: besides the usual instrument/sample/user metadata, it also declares `colnames`, `sep`, and `skip` — the column layout `test-data.dat` needs to be parsed at all, since the raw export doesn't describe its own columns.
+Open `test-data.dat`: the first three lines are a title and acquisition-method header, then a flat table — one row per (angle of incidence, wavelength) pair, repeated in blocks for each of the three measured angles (50°, 60°, 70°). Open `eln_data.yaml` too: besides the usual instrument/sample/user metadata, it also declares `colnames`, `sep`, and `skip`. They give the column layout of `test-data.dat`, since the raw export doesn't describe its own columns. For this file, they are the same as the defaults of the reader.
 
 ## Steps
 
@@ -43,7 +43,7 @@ You're passing three things:
 - the `.dat` **raw data file**,
 - `--reader ellips --nxdl NXellipsometry`, selecting `pynxtools-ellips`'s reader and the `NXellipsometry` application definition.
 
-The reader figures out which input file is which by extension, and reads the `.yaml` file first regardless of the order you pass them in — the `.dat` file's column layout depends on it (see [Learn > Reader architecture](../learn/architecture.md)).
+The reader figures out which input file is which, and reads the `.yaml` file first, whatever the order you pass them in. This way, the column layout in the ELN file is known before the `.dat` file is read (see [Learn > Reader architecture](../learn/architecture.md)).
 
 ### 2. Read the output
 

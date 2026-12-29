@@ -15,38 +15,47 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Property test: for randomized angle counts and data types, WoollamParser's
-per-label VDS {"link": ..., "shape": ...} entries must stay internally
-consistent with measured_data's actual shape.
+"""
+Tests with fake data for other angles and data types (see mock_ellips.py).
+
+They check that the arrays, the signal names and their links still fit
+together, e.g. that each link points to an existing slice of measured_data.
 """
 
 import os
 import random
 from pathlib import Path
+from typing import cast
 
 import pytest
 import yaml
 from mock_ellips import DATA_TYPES, MockEllips
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
-from pynxtools_ellips.parsers.woollam import WoollamParser
+from pynxtools_ellips.parsers.woollam import WoollamData, WoollamParser
 
 TEST_DATA_DIR = Path(__file__).parent.parent / "data"
 
 
 @pytest.fixture
-def parsed_woollam() -> WoollamParser:
+def parsed_woollam() -> WoollamData:
+    """Read the example .dat file, with the options from the example ELN file."""
     with open(os.path.join(TEST_DATA_DIR, "eln_data.yaml"), encoding="utf8") as file:
-        header_config = yaml.safe_load(file)
+        eln = yaml.safe_load(file)
 
     parser = WoollamParser()
-    parser.parse(
-        os.path.join(TEST_DATA_DIR, "test-data.dat"), header_config=header_config
-    )
-    return parser
+    probe = FileProbe.from_path(TEST_DATA_DIR / "test-data.dat")
+    parser.parse(probe, **WoollamParser.options_from_eln(eln))
+    return cast(WoollamData, parser.data["entry"])
 
 
 @pytest.mark.parametrize("seed", range(10))
-def test_mock_shape_consistency(parsed_woollam: WoollamParser, seed: int) -> None:
+def test_mock_shape_consistency(parsed_woollam: WoollamData, seed: int) -> None:
+    """
+    For random angles and data types, the arrays, signals and links fit
+    together: each link points to its own slice of the arrays, and every
+    slice has exactly one link.
+    """
     random.seed(seed)
     MockEllips(parsed_woollam).mock()
 
@@ -58,12 +67,12 @@ def test_mock_shape_consistency(parsed_woollam: WoollamParser, seed: int) -> Non
     assert n_spectrum == len(data[f"{parsed_woollam.spectrum_type}_spectrum"])
     assert len(data["angle_of_incidence"]) == n_angles
     assert len(data["angle_of_detection"]) == n_angles
-    assert len(parsed_woollam.data_labels) == n_angles * n_observables
-    assert len(set(parsed_woollam.data_labels)) == len(parsed_woollam.data_labels)
+    assert len(parsed_woollam.signals) == n_angles * n_observables
+    assert len(set(parsed_woollam.signals)) == len(parsed_woollam.signals)
 
     seen_indices = set()
-    for label in parsed_woollam.data_labels:
-        entry = data[label]
+    for label in parsed_woollam.signals:
+        entry = parsed_woollam.links[label]
         assert entry["link"] == "/entry/data_collection/measured_data"
         angle_idx, obs_idx, spectrum_slice = entry["shape"]
         assert 0 <= angle_idx < n_angles
@@ -71,7 +80,7 @@ def test_mock_shape_consistency(parsed_woollam: WoollamParser, seed: int) -> Non
         assert spectrum_slice == slice(None)
         seen_indices.add((angle_idx, obs_idx))
 
-        errors_entry = data[f"{label}_errors"]
+        errors_entry = parsed_woollam.links[f"{label}_errors"]
         assert errors_entry["link"] == "/entry/data_collection/measured_data_errors"
         assert errors_entry["shape"] == entry["shape"]
 
@@ -85,8 +94,9 @@ def test_mock_shape_consistency(parsed_woollam: WoollamParser, seed: int) -> Non
 
 @pytest.mark.parametrize("data_type", DATA_TYPES)
 def test_mock_covers_each_data_type(
-    parsed_woollam: WoollamParser, data_type: str
+    parsed_woollam: WoollamData, data_type: str
 ) -> None:
+    """Each data type gives the right number of measured values per angle."""
     expected_observables = {
         "Psi/Delta": 2,
         "tan(Psi)/cos(Delta)": 2,

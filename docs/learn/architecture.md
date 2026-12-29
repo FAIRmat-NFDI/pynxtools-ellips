@@ -1,25 +1,24 @@
 # Reader architecture
 
-`pynxtools-ellips` is a `pynxtools` reader plugin, built on `pynxtools`'s [`MultiFormatReader`](https://fairmat-nfdi.github.io/pynxtools/how-tos/use-multi-format-reader.html){:target="_blank" rel="noopener"}. This page explains how the pieces fit together and, more importantly, where a new vendor format would go.
+`pynxtools-ellips` is a `pynxtools` reader plugin, built on the [`MultiFormatReader`](https://fairmat-nfdi.github.io/pynxtools/how-tos/use-multi-format-reader.html){:target="_blank" rel="noopener"} of `pynxtools`. This page explains how the pieces fit together and where a new vendor format would go.
 
-## One reader, dispatched by file extension
+## How the input files are read
 
-`EllipsometryReader` (`src/pynxtools_ellips/reader.py`) registers as the `ellips` entry point. It routes input files by extension:
+`EllipsometryReader` (`src/pynxtools_ellips/reader.py`) is registered as the `ellips` reader. When you start a conversion, `pynxtools` looks at each input file and chooses the file parser that can read it. The reader has one file parser for now, `WoollamParser`, which reads J.A. Woollam VASE/CompleteEASE exports (`.dat`). It does not rely on the file extension alone: it also checks that the first lines of the file name the acquisition method, for example `VASEmethod[EllipsometerType=4, ...]`. If no parser can read a file, the conversion stops with an error that explains why. Add `--skip-unsupported` to the command to skip such files with a warning instead.
 
-| Extension | Handler | What it does |
-| --------- | ------- | ------------- |
-| `.yaml` / `.yml` | `handle_eln_file` | Reads the ELN metadata file — both for NeXus template content (flattened via `CONVERT_DICT`/`REPLACE_NESTED`, kept on the reader unchanged from earlier versions of this plugin) and for the parser configuration (`colnames`/`sep`/`skip`/`filename`) the `.dat` file needs to be read at all. |
-| `.dat` | `handle_dat_file` | Parses a J.A. Woollam VASE/CompleteEASE export via `WoollamParser`. |
+The ELN file (`.yaml`) and a config file of your own (`.json`) are read by `pynxtools` itself. Each conversion reads exactly one `.dat` file, because the reader writes one NeXus entry per conversion.
 
-The ELN must be processed first — `self.processing_order = [".yaml", ".yml", ".dat"]` guarantees that regardless of the order files are passed on the command line, since the `.dat` file's column layout isn't self-describing and has to come from the ELN.
+## The layout of the .dat file
 
-## How the ELN is handled
+A Woollam export has no line with column names, so the parser cannot find out from the file which column holds what. The layout is given as options of `WoollamParser` instead: the column names (`colnames`), the character between two columns (`sep`), the number of header lines (`skip`), what was measured (`data_type`), the spectrum and its unit (`spectrum_type`, `spectrum_unit`), the name of the derived values (`derived_parameter_type`) and the title of the plot (`plot_name`).
 
-Most `pynxtools` plugins route *all* NeXus content — ELN-sourced and instrument-file-sourced alike — through the config file's `@eln`/`@attrs`/`@data` tokens, with every path spelled out explicitly. `pynxtools-ellips` only does that for the handful of paths that come from the parsed `.dat` file (see below); the ELN's own content is written directly by `handle_eln_file` via the existing `flatten_and_replace`/`CONVERT_DICT` mechanism.
+The defaults of these options fit a Psi/Delta export of CompleteEASE, like the example file of this plugin, so such a file can be converted on its own. For other exports, you can give the options in two ways. The ELN file can contain them, as in earlier versions of this plugin: `data_type`, `spectrum_type` and `spectrum_unit` go into its `Data` section, and the others are top-level keys. This is also how the ELN of the NOMAD example passes them. You can also give them on the command line, for example `--parser-option skip=5`. An option on the command line wins over the same option in the ELN file. The reader reads the ELN file before the `.dat` file, so the order of the input files does not matter.
 
-## The config file and wildcards
+## The config file
 
-`config/config_woollam.json` only covers what the ELN's own structure can't: the parsed measurement data, and the repeated per-angle/per-observable fields (`Psi_50deg`, `Delta_60deg`, ...). The repeated fields are added using `MultiFormatReader`'s wildcard mechanism:
+`config/config_woollam.json` is the default config file for the files of `WoollamParser`. It maps the measured data with `@data` and the values of the ELN file with `@eln`, so only the ELN values that the config file names end up in the NeXus file. If you give your own config file (`-c` or a `.json` input file), it is used instead.
+
+The repeated fields for each angle and signal, such as `Psi_50deg` or `Delta_60deg`, use the wildcard `*` of the `MultiFormatReader`:
 
 ```json
 "/ENTRY[entry]/data_collection/DATA[*]": "@data:*",
@@ -27,21 +26,11 @@ Most `pynxtools` plugins route *all* NeXus content — ELN-sourced and instrumen
 "/ENTRY[entry]/data_collection/FIELDNAME_errors[*_errors]": "@data:*_errors"
 ```
 
-`EllipsometryReader.get_data_dims()` returns the parser's list of field labels (`["Psi_50deg", "Psi_60deg", ..., "Delta_70deg"]`); for each label, `pynxtools` expands `*` in both the key and the value, so `DATA[*]` becomes one concrete template entry per label.
-
-## The parser
-
-`WoollamParser` (`src/pynxtools_ellips/parsers/woollam.py`) subclasses a small shared base, `_EllipsParser` (`parsers/base.py`):
-
-- `matches_file(file)` — a cheap structural check (the acquisition-method marker `VASEmethod[` near the top of the file), not just an extension check.
-- `_parse(file, header_config=...)` — populates `self.data` with the measurement arrays and, for each per-angle/per-observable field, a `{"link": ..., "shape": np.index_exp[...]}` entry requesting a sliced HDF5 virtual dataset — see [Learn > Application definitions](appdefs.md) for why this has to be a slice rather than the full array.
-- `post_process(eln_data)` — derives `atom_types` from the sample's chemical formula if the ELN didn't already provide one.
-
-If a second vendor parser is added, `parsers/base.py` is the contract to implement against 
+For each `*`, the reader gives the names of the measured signals (`["Psi_50deg", "Psi_60deg", ..., "Delta_70deg"]`), so `DATA[*]` becomes one field for each signal. Each of these fields is a link to its slice of `measured_data`, so the numbers are stored only once (see [Learn > Application definitions](appdefs.md) for why it has to be a slice). The reader adds the spectrum, the default plot and the atom types itself, because they depend on what was read. If the ELN file gives a chemical formula but no atom types, the atom types come from the formula.
 
 ## Adding a second vendor
 
-1. Add a new parser module under `parsers/`, subclassing `_EllipsParser`.
-2. Register its file extension in `EllipsometryReader.__init__`'s `self.extensions`.
-3. If its data doesn't fit the existing `config_woollam.json` mapping, add a new config file and a way to select it in the reader.
+1. Add a new parser module under `parsers/` with a subclass of `FileParser` from `pynxtools`. Give it its file extensions and a `matches_file` method that checks the content of the file.
+2. Add the parser to `file_parsers` in `EllipsometryReader`.
+3. If its data does not fit `config_woollam.json`, add a config file for it to `parser_configs`.
 4. Add real vendor example data under `examples/<vendor>/`, following the pattern in [Tutorial > Convert your first ellipsometry dataset](../tutorial/convert_your_first_dataset.md).

@@ -28,7 +28,7 @@ An example script to run the `ellips` reader in `pynxtools`:
 pynx convert eln_data.yaml test-data.dat --reader ellips --nxdl NXellipsometry --output SiO2onSi.nxs
 ```
 
-Both the ELN yaml and the vendor `.dat` file must be passed explicitly. The `eln_data.yaml` serves two purposes at once: it's the carrier for metadata that are typically entered in an ELN such as in NOMAD, and it declares the `.dat` file's column layout (`colnames`/`sep`/`skip`), which the reader needs to read `test-data.dat` at all — see [Learn > Reader architecture](../learn/architecture.md).
+The `eln_data.yaml` serves two purposes at once. It carries the metadata that are typically entered in an ELN such as in NOMAD, and it declares the column layout of the `.dat` file (`colnames`, `sep`, `skip`). The layout of `test-data.dat` is the same as the defaults of the reader, so this file could also be converted without the ELN file, but then the NeXus file would have no metadata about the sample, the instrument or the user. See [Learn > Reader architecture](../learn/architecture.md) for more.
 
 # How to use it?
 

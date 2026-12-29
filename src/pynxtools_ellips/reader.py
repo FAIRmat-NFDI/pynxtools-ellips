@@ -17,190 +17,165 @@
 #
 """MultiFormatReader-based reader for ellipsometry data."""
 
-import logging
-from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
-from typing import Any
+from importlib.resources import files
+from importlib.resources.abc import Traversable
+from typing import Any, ClassVar, cast
 
-import yaml
+from pynxtools.dataconverter.helpers import extract_atom_types
 from pynxtools.dataconverter.readers.multi.reader import MultiFormatReader
-from pynxtools.dataconverter.readers.utils import FlattenSettings, flatten_and_replace
+from pynxtools.dataconverter.readers.parsers.file_parser import FileParser
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
 
-from pynxtools_ellips.parsers.woollam import WoollamParser
-
-logger = logging.getLogger("pynxtools")
-
-CONVERT_DICT = {
-    "unit": "@units",
-    "detector": "detector_TYPE[detector_ccd]",
-    "Data": "data_collection",
-    "derived_parameters": "derived_parameters",
-    "instrument": "INSTRUMENT[instrument]",
-    "sample": "SAMPLE[sample]",
-    "sample_stage": "sample_stage",
-    "user": "USER[user]",
-    "instrument/angle_of_incidence": "INSTRUMENT[instrument]/angle_of_incidence",
-    "instrument/angle_of_incidence/unit": "INSTRUMENT[instrument]/angle_of_incidence/@units",
-    "data_software": "data_software/program",
-    "experiment_identifier/identifier": "IDENTIFIER[experiment_identifier]/IDENTIFIER[identifier]",
-    "experiment_identifier/is_persistent": "IDENTIFIER[experiment_identifier]/IS_PERSISTENT[is_persistent]",
-    "software_RC2": "software_TYPE[software_RC2]/program",
-    "software_RC2/@url": "software_TYPE[software_RC2]/program/@url",
-    "software_RC2/@version": "software_TYPE[software_RC2]/program/@version",
-    "instrument_calibration_RC2": "instrument_calibration_DEVICE[instrument_calibration_RC2]",
-    "instrument_calibration_RC2/calibration_status": "instrument_calibration_DEVICE[instrument_calibration_RC2]/calibration_status",
-    "environment": "ENVIRONMENT[environment_sample]",
-    "notes": "NOTE[notes]",
-    "light_source": "source_TYPE[source_light]",
-    "source_type": "type",
-    "rotating_element/unit": "rotating_element/revolutions/@units",
-    "beam_source": "beam_TYPE[beam_source]",
-}
-
-# Keys that are parser configuration (column layout, plot/derived-parameter
-# naming) rather than NeXus content - excluded from the ELN flattening below,
-# read directly from the raw ELN dict by WoollamParser instead.
-_CONFIG_KEYS = [
-    "colnames",
-    "derived_parameter_type",
-    "err-var",
-    "filename",
-    "parameters",
-    "plot_name",
-    "sep",
-    "skip",
-    "spectrum_type",
-    "spectrum_unit",
-]
-
-REPLACE_NESTED = {
-    "Inc_Det_Angles": "INSTRUMENT[instrument]",
-    "Instrument": "INSTRUMENT[instrument]",
-}
+from pynxtools_ellips.parsers.woollam import WoollamData, WoollamParser
 
 
 class EllipsometryReader(MultiFormatReader):
-    """Reads ellipsometry vendor exports (currently: J.A. Woollam
-    VASE/CompleteEASE) plus an ELN yaml into a NeXus template.
+    """Reads ellipsometry exports (for now: J.A. Woollam VASE/CompleteEASE)
+    and an ELN file into a NeXus template.
     """
 
     supported_nxdls = ["NXellipsometry"]
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    # pynxtools finds the parser for each data file.
+    file_parsers: ClassVar[list[type[FileParser]]] = [WoollamParser]
+    # The config file for the files of each parser. A config file of the
+    # user (-c or a .json input file) wins over it.
+    parser_configs: ClassVar[dict[type[FileParser], Traversable]] = {
+        WoollamParser: files("pynxtools_ellips") / "config" / "config_woollam.json",
+    }
 
-        # The vendor .dat file's column layout is declared in the ELN yaml
-        # (colnames/sep/skip/filename), so the ELN must be read first.
-        self.processing_order = [".yaml", ".yml", ".dat"]
+    # How the keys of the ELN file become NeXus paths.
+    CONVERT_DICT = {
+        "detector": "detector_TYPE[detector_ccd]",
+        "Data": "data_collection",
+        "derived_parameters": "derived_parameters",
+        "instrument": "INSTRUMENT[instrument]",
+        "sample": "SAMPLE[sample]",
+        "sample_stage": "sample_stage",
+        "user": "USER[user]",
+        "instrument/angle_of_incidence": "INSTRUMENT[instrument]/angle_of_incidence",
+        "instrument/angle_of_incidence/unit": "INSTRUMENT[instrument]/angle_of_incidence/@units",
+        "data_software": "data_software/program",
+        "experiment_identifier/identifier": "IDENTIFIER[experiment_identifier]/IDENTIFIER[identifier]",
+        "experiment_identifier/is_persistent": "IDENTIFIER[experiment_identifier]/IS_PERSISTENT[is_persistent]",
+        "software_RC2": "software_TYPE[software_RC2]/program",
+        "software_RC2/@url": "software_TYPE[software_RC2]/program/@url",
+        "software_RC2/@version": "software_TYPE[software_RC2]/program/@version",
+        "instrument_calibration_RC2": "instrument_calibration_DEVICE[instrument_calibration_RC2]",
+        "instrument_calibration_RC2/calibration_status": "instrument_calibration_DEVICE[instrument_calibration_RC2]/calibration_status",
+        "environment": "ENVIRONMENT[environment_sample]",
+        "notes": "NOTE[notes]",
+        "light_source": "source_TYPE[source_light]",
+        "source_type": "type",
+        "rotating_element/unit": "rotating_element/revolutions/@units",
+        "beam_source": "beam_TYPE[beam_source]",
+    }
+    REPLACE_NESTED = {
+        "Inc_Det_Angles": "INSTRUMENT[instrument]",
+        "Instrument": "INSTRUMENT[instrument]",
+    }
+    # Keys of the ELN file that say how to read the .dat file. They are
+    # options of WoollamParser, not NeXus data.
+    ELN_IGNORE_KEYS = [
+        "colnames",
+        "derived_parameter_type",
+        "err-var",
+        "filename",
+        "parameters",
+        "plot_name",
+        "sep",
+        "skip",
+        "spectrum_type",
+        "spectrum_unit",
+    ]
+
+    def __init__(self, *args, **kwargs):
+        """Set up which files the reader reads itself, and in which order."""
+        super().__init__(*args, **kwargs)
+        # The ELN file can give the layout of the .dat file, so read it first.
+        self.processing_order = [".yaml", ".yml"]
         self.extensions = {
             ".yaml": self.handle_eln_file,
             ".yml": self.handle_eln_file,
-            ".dat": self.handle_dat_file,
             ".json": self.set_config_file,
         }
-        self.config_file = str(Path(__file__).parent / "config" / "config_woollam.json")
-
-        self._eln_config: dict[str, Any] = {}
-        self.data: dict[str, Any] = {}
-        self.parser: WoollamParser | None = None
-
-    def set_config_file(self, file_path: Path) -> dict[str, Any]:
-        if self.config_file is not None:
-            logger.info(
-                f"Config file already set. Replaced by the new file {file_path}."
-            )
-        self.config_file = file_path
-        return {}
 
     def handle_eln_file(self, file_path: str) -> dict[str, Any]:
-        """Reads the ELN yaml for two purposes: flattening it into NeXus
-        template entries (via CONVERT_DICT/REPLACE_NESTED, same as any
-        pynxtools ELN), and exposing the raw dict as parser configuration
-        (colnames/sep/skip/filename) that WoollamParser needs to read the
-        vendor .dat file - see _CONFIG_KEYS above.
         """
-        with open(file_path, encoding="utf8") as file:
-            self._eln_config = yaml.safe_load(file)
+        Read an ELN file as pynxtools does, and take parser options from it.
 
-        eln_data_dict = flatten_and_replace(
-            FlattenSettings(
-                dic=dict(self._eln_config),
-                convert_dict=CONVERT_DICT,
-                replace_nested=REPLACE_NESTED,
-                ignore_keys=_CONFIG_KEYS,
-            )
+        The ELN file can also say how the .dat file is laid out, e.g. its
+        column names (colnames) and the number of header lines (skip). These
+        become options of WoollamParser, so the ELN files of older versions
+        of this plugin and of NOMAD keep working. An option given with
+        --parser-option wins over the ELN file.
+        """
+        result = super().handle_eln_file(file_path)
+        options = WoollamParser.options_from_eln(self.eln_raw[file_path])
+        for name, value in options.items():
+            self.parser_options.setdefault(name, value)
+        return result
+
+    def combine_entries(self, name: str, entries: list[ParsedData]) -> ParsedData:
+        """
+        Stop with a clear error if more than one .dat file is given.
+
+        Each .dat file gives the entry "entry", and the reader writes one
+        entry per conversion.
+        """
+        files = ", ".join(str(entry.source) for entry in entries)
+        raise ValueError(
+            f"The ellips reader converts one .dat file at a time, but got {files}. "
+            "Please convert these files separately."
         )
-        self.eln_data = eln_data_dict
-        return eln_data_dict
-
-    def handle_dat_file(self, file_path: str) -> dict[str, Any]:
-        if not self._eln_config:
-            raise OSError(
-                "The ELN yaml (with colnames/sep/skip configuration) must be "
-                "provided alongside the vendor .dat file."
-            )
-        if not WoollamParser.is_mainfile(file_path):
-            logger.warning(
-                f"{file_path} does not look like a Woollam VASE/CompleteEASE "
-                "export; skipping."
-            )
-            return {}
-
-        parser = WoollamParser()
-        parser.parse(file_path, header_config=self._eln_config)
-        self.parser = parser
-        self.data = parser.data
-        return {}
-
-    def get_data(self, key: str, path: str) -> Any:
-        return self.data.get(path or key)
 
     def get_data_dims(self, key: str, path: str) -> list[str]:
-        if self.parser is None:
-            return []
-        return self.parser.data_labels
+        """
+        Return the names for "*" in the config file: the measured signals.
 
-    def setup_template(self) -> dict[str, Any]:
-        entries = {
-            "/ENTRY[entry]/INSTRUMENT[instrument]/software_TYPE[software_NeXus]/program": "pynxtools",
-            "/ENTRY[entry]/INSTRUMENT[instrument]/software_TYPE[software_NeXus]/program/@url": "https://github.com/FAIRmat-NFDI/pynxtools",
-        }
-        try:
-            entries[
-                "/ENTRY[entry]/INSTRUMENT[instrument]/software_TYPE[software_NeXus]/program/@version"
-            ] = version("pynxtools")
-        except PackageNotFoundError:
-            pass
-        return entries
+        Example: "DATA[*]" becomes "DATA[Psi_50deg]", "DATA[Delta_50deg]"
+        and so on. The search of pynxtools would use all data keys, e.g.
+        also measured_data, so this reader gives the signals itself.
+        """
+        entry = self.current_parsed_entry()
+        return list(entry.signals) if isinstance(entry, WoollamData) else []
 
     def post_process(self) -> dict[str, Any]:
-        if self.parser is None:
+        """
+        Add the values that depend on what was read: the spectrum, the
+        default plot and the atom types.
+
+        Raises:
+            ValueError: If no .dat file was read.
+        """
+        if not self.parsed:
             raise ValueError(
                 "No readable Woollam .dat file was given. The ellips reader "
-                "needs the measurement file together with the ELN yaml."
+                "needs one measurement file."
             )
+        # WoollamParser makes one entry, named "entry".
+        entry = cast(WoollamData, self.parsed["entry"])
 
-        self.parser.post_process(self.eln_data)
+        # If the ELN file has a chemical formula, the atom types come from
+        # it. The config file uses them if the ELN file gives no atom types.
+        formula = self.get_eln_data("/ENTRY[entry]/SAMPLE[sample]/chemical_formula", "")
+        if formula:
+            entry.metadata["atom_types"] = extract_atom_types(formula)
 
-        spectrum_type = self.parser.spectrum_type
-        entries: dict[str, Any] = {
-            f"/ENTRY[entry]/data_collection/NAME_spectrum[{spectrum_type}_spectrum]": self.parser.data[
-                f"{spectrum_type}_spectrum"
-            ],
-            f"/ENTRY[entry]/data_collection/AXISNAME[{spectrum_type}]": {
-                "link": f"/entry/data_collection/{spectrum_type}_spectrum"
+        spectrum = f"{entry.spectrum_type}_spectrum"
+        data = "/ENTRY/data_collection"
+        return {
+            f"{data}/NAME_spectrum[{spectrum}]": entry.data[spectrum],
+            f"{data}/NAME_spectrum[{spectrum}]/@units": entry.spectrum_unit,
+            f"{data}/AXISNAME[{entry.spectrum_type}]": {
+                "link": f"/entry/data_collection/{spectrum}"
             },
-            f"/ENTRY[entry]/data_collection/NAME_spectrum[{spectrum_type}_spectrum]/@units": self.parser.spectrum_unit,
-            "/@default": "entry",
-            "/ENTRY[entry]/@default": "data_collection",
-            "/ENTRY[entry]/data_collection/@signal": self.parser.data_labels[0],
-            "/ENTRY[entry]/data_collection/@axes": spectrum_type,
-            "/ENTRY[entry]/data_collection/title": self.parser.plot_name,
-            "/ENTRY[entry]/data_collection/@auxiliary_signals": self.parser.data_labels[
-                1:
-            ],
+            "/ENTRY/@default": "data_collection",
+            f"{data}/@signal": entry.signals[0],
+            f"{data}/@axes": entry.spectrum_type,
+            f"{data}/title": entry.plot_name,
+            f"{data}/@auxiliary_signals": entry.signals[1:],
         }
-        return entries
 
 
 READER = EllipsometryReader

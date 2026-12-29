@@ -16,18 +16,20 @@
 # limitations under the License.
 #
 
-"""Randomizes a real, already-parsed WoollamParser's angle count and data
-type in place, for property-testing that the reader's shape/VDS handling
-(parsers/woollam.py's per-label {"link": ..., "shape": ...} entries) stays
-internally consistent across configurations that aren't covered by the one
-real example file (tests/data/test-data.dat: 3 angles, Psi/Delta).
+"""
+Make fake data with other angles and data types than the example file.
+
+The example file (tests/data/test-data.dat) has 3 angles and Psi/Delta
+values only. To test other cases, MockEllips takes what WoollamParser read
+from it and replaces the arrays, signal names and links with random ones,
+e.g. for 2 angles and a Mueller matrix.
 """
 
 import random
 
 import numpy as np
 
-from pynxtools_ellips.parsers.woollam import WoollamParser
+from pynxtools_ellips.parsers.woollam import WoollamData
 
 __all__ = ["MockEllips"]
 
@@ -36,7 +38,12 @@ DATA_TYPES = ["Psi/Delta", "tan(Psi)/cos(Delta)", "Mueller matrix"]
 
 
 def _labels_for(data_type: str, angles: list[int]) -> dict[str, list[str]]:
-    """Mirrors parsers.woollam._header_labels's label-naming convention."""
+    """
+    Make the signal names for a data type and angles, as the parser does.
+
+    Example: "Psi/Delta" and [50, 60] give
+    {"Psi": ["Psi_50deg", "Psi_60deg"], "Delta": ["Delta_50deg", "Delta_60deg"]}.
+    """
     if data_type == "Psi/Delta":
         names = ["Psi", "Delta"]
     elif data_type == "tan(Psi)/cos(Delta)":
@@ -52,19 +59,26 @@ def _labels_for(data_type: str, angles: list[int]) -> dict[str, list[str]]:
 
 
 class MockEllips:
-    """Rebuilds a real WoollamParser's measured_data/data_labels/per-label
-    VDS entries for a randomized angle count and data type, keeping shapes
-    internally consistent - same spectrum length as the real parse, but a
-    different (angles x observables) grid.
+    """
+    Replace the data of a parsed entry with random data for other angles
+    and data types.
+
+    The number of wavelengths stays the same as in the example file. The
+    arrays, signal names and links are made again so that they fit together.
     """
 
-    def __init__(self, parser: WoollamParser) -> None:
+    def __init__(self, parser: WoollamData) -> None:
+        """Keep the parsed entry, and the number of wavelengths in it."""
         self.parser = parser
         self.n_spectrum = parser.data["measured_data"].shape[2]
 
     def mock(self, n_angles: int | None = None, data_type: str | None = None) -> None:
-        """Rebuild self.parser.data/data_labels in place for a randomized
-        (or given) angle count and data type."""
+        """
+        Replace the arrays, signal names and links of the entry.
+
+        Without arguments, the number of angles (1 to 4) and the data type
+        are chosen at random.
+        """
         n_angles = n_angles or random.randint(1, 4)
         data_type = data_type or random.choice(DATA_TYPES)
         angles = sorted(random.sample(ANGLE_POOL, n_angles))
@@ -78,16 +92,16 @@ class MockEllips:
         self.parser.data["angle_of_detection"] = np.array(angles)
 
         data_list = list(labels.values())
-        self.parser.data_labels = [key for val in data_list for key in val]
+        self.parser.signals = [key for val in data_list for key in val]
         for dindx, val in enumerate(data_list):
             for index, key in enumerate(val):
-                self.parser.data[key] = {
+                self.parser.links[key] = {
                     "link": "/entry/data_collection/measured_data",
                     "shape": np.index_exp[index, dindx, :],
                 }
-                self.parser.data[f"{key}_errors"] = {
+                self.parser.links[f"{key}_errors"] = {
                     "link": "/entry/data_collection/measured_data_errors",
                     "shape": np.index_exp[index, dindx, :],
                 }
                 if dindx == 0 and index == 0:
-                    self.parser.data[f"{key}_long_name"] = "mock plot (degree)"
+                    self.parser.metadata[f"{key}_long_name"] = "mock plot (degree)"

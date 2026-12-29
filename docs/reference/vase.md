@@ -9,7 +9,7 @@ See [Learn > Reader architecture](../learn/architecture.md) for how the pieces f
 
 ## Example
 
-An example dataset can be found [here](https://github.com/FAIRmat-NFDI/pynxtools-ellips/tree/main/examples). Both the ELN file and the `.dat` data file need to be passed:
+An example dataset can be found [here](https://github.com/FAIRmat-NFDI/pynxtools-ellips/tree/main/examples). Pass the ELN file together with the `.dat` data file, so that the NeXus file also gets the metadata from the ELN file:
 
 ```console
 pynx convert examples/eln_data.yaml examples/test-data.dat --reader ellips --nxdl NXellipsometry --output SiO2onSi.nxs

@@ -42,9 +42,7 @@ test_cases: list[tuple[str, list[Any], dict[Any, Any], str]] = [
     (
         ".",
         [],
-        {
-            "FIELD /entry/instrument/software_NeXus/program": ["@version"],
-        },
+        {},
         "reader-test",
     ),
 ]
